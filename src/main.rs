@@ -166,7 +166,21 @@ fn app_build_target(
 ) -> Result<(BuildTarget, Utf8PathBuf), LedgerError> {
     let mut cmd = cargo_metadata::MetadataCommand::new();
     let res = cmd.no_deps().exec()?;
-    let this_pkg = res.packages.last().ok_or(LedgerError::MissingPackage)?;
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|dir| dir.canonicalize().ok());
+    let index = app_package_index(
+        res.packages.iter().map(|pkg| {
+            let dir = pkg
+                .manifest_path
+                .parent()
+                .and_then(|dir| dir.canonicalize().ok());
+            (dir, !pkg.metadata["ledger"].is_null())
+        }),
+        cwd.as_deref(),
+    )
+    .ok_or(LedgerError::MissingPackage)?;
+    let this_pkg = &res.packages[index];
     let package_path = this_pkg
         .manifest_path
         .parent()
@@ -175,6 +189,35 @@ fn app_build_target(
     let build_target =
         BuildTarget::new(device, &this_pkg.metadata, &res.target_directory);
     Ok((build_target, package_path))
+}
+
+/// Index of the app among the workspace packages, given as their manifest
+/// directory and whether they have `[package.metadata.ledger]`: the package of
+/// `cwd`, as cargo picks it, else the only package with Ledger metadata, else
+/// the last package.
+///
+/// A workspace lists its members, including path dependencies located in its
+/// directory, so the last package is not necessarily the app.
+fn app_package_index(
+    packages: impl Iterator<Item = (Option<std::path::PathBuf>, bool)>,
+    cwd: Option<&std::path::Path>,
+) -> Option<usize> {
+    let packages: Vec<_> = packages.collect();
+    if let Some(index) = cwd.and_then(|cwd| {
+        packages
+            .iter()
+            .position(|(dir, _)| dir.as_deref() == Some(cwd))
+    }) {
+        return Some(index);
+    }
+    let mut ledger = packages
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, has_ledger))| *has_ledger);
+    if let (Some((index, _)), None) = (ledger.next(), ledger.next()) {
+        return Some(index);
+    }
+    packages.len().checked_sub(1)
 }
 
 /// `cargo <subcommand>` arguments selecting the target of `build_target`.
@@ -404,6 +447,68 @@ mod cli_tests {
             Cli::try_parse_from(["cargo", "ledger"].iter().chain(args.iter()))
                 .unwrap();
         cli.command
+    }
+
+    fn packages(
+        list: &[(&str, bool)],
+    ) -> impl Iterator<Item = (Option<std::path::PathBuf>, bool)> {
+        list.iter()
+            .map(|(dir, ledger)| (Some(std::path::PathBuf::from(dir)), *ledger))
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    #[test]
+    fn app_package_of_cwd() {
+        let list = [
+            ("/w/crypto", false),
+            ("/w", true),
+            ("/w/vendor/orchard", false),
+        ];
+        assert_eq!(
+            app_package_index(
+                packages(&list),
+                Some(std::path::Path::new("/w"))
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            app_package_index(
+                packages(&list),
+                Some(std::path::Path::new("/w/crypto"))
+            ),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn app_package_with_ledger_metadata() {
+        let list = [
+            ("/w/crypto", false),
+            ("/w/app", true),
+            ("/w/vendor/orchard", false),
+        ];
+        assert_eq!(
+            app_package_index(
+                packages(&list),
+                Some(std::path::Path::new("/w"))
+            ),
+            Some(1)
+        );
+        assert_eq!(app_package_index(packages(&list), None), Some(1));
+    }
+
+    #[test]
+    fn app_package_falls_back_to_last() {
+        let list = [("/w/a", true), ("/w/b", true)];
+        assert_eq!(
+            app_package_index(
+                packages(&list),
+                Some(std::path::Path::new("/w"))
+            ),
+            Some(1)
+        );
+        assert_eq!(app_package_index(packages(&[]), None), None);
     }
 
     #[test]
