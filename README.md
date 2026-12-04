@@ -3,7 +3,7 @@
 
 Builds a Ledger device embedded app and uses [ledgerblue](https://github.com/LedgerHQ/blue-loader-python) to generate the APDU file used to install the application directly on a device.
 
-In order to build for Nano X, Nano S Plus, Stax, Flex and Apex P (Gen5) [custom target files](https://docs.rust-embedded.org/embedonomicon/custom-target.html) are used. They can be found at the root of the [ledger_secure_sdk_sys](https://github.com/LedgerHQ/ledger_secure_sdk_sys/) and can be installed automatically with the command `cargo ledger setup`.
+Apps for Nano X, Nano S Plus, Stax, Flex and Apex P (Gen5) are built with the built-in Rust triple of the device's CPU, plus the device settings passed as compiler flags (see [Targets](#targets)). The `link_wrap.sh` linker wrapper they need is installed with `cargo ledger setup`.
 
 ## Installation
 
@@ -33,13 +33,13 @@ General usage is displayed when invoking `cargo ledger`.
 
 ### Setup
 
-This installs the custom target files and the `link_wrap.sh` linker script into the sysroot of the active Rust toolchain.
+This installs the `link_wrap.sh` linker script into the sysroot of the active Rust toolchain.
 
 ```
 cargo ledger setup
 ```
 
-By default they are taken from the latest release of the [`ledger_secure_sdk_sys`](https://crates.io/crates/ledger_secure_sdk_sys) crate on crates.io; the downloaded crate is checked against the checksum published in the crates.io index. Other sources:
+By default it is taken from the latest release of the [`ledger_secure_sdk_sys`](https://crates.io/crates/ledger_secure_sdk_sys) crate on crates.io; the downloaded crate is checked against the checksum published in the crates.io index. Other sources:
 
 ```
 # A specific ledger_secure_sdk_sys release (recommended for reproducible environments such as Docker images)
@@ -48,6 +48,9 @@ cargo ledger setup --sys-version 1.18.1
 # A git tag or branch of the Rust SDK repository
 cargo ledger setup -t <git-ref>
 ```
+
+Since 1.18.0, custom target specs are no longer installed. Those installed by
+earlier versions are left in the sysroot, unused.
 
 ### Building
 
@@ -61,7 +64,7 @@ cargo ledger build apex_p
 
 Loading on device can optionally be performed by appending `--load` or `-l` to the command.
 
-By default, this program will attempt to build the current program with in `release` mode (full command: `cargo build --release --target=nanosplus --message-format=json`)
+By default, this program builds the current package in `release` mode (`cargo build --release --target=<triple>` with the flags described in [Targets](#targets)).
 
 Arguments can be passed to modify this behaviour after inserting a `--` like so:
 
@@ -69,37 +72,40 @@ Arguments can be passed to modify this behaviour after inserting a `--` like so:
 cargo ledger build nanosplus --load -- --features one --artifact-dir=./output/
 ```
 
-#### Built-in Rust triples
+#### Targets
 
-By default, apps are built with the custom target spec of the device
-(`--target=<device>`). An app can instead be built with the built-in Rust
-triple of the device's CPU, which needs no custom target spec:
+Apps are built with the built-in Rust triple of the device's CPU:
 
 | Device | Triple |
 |---|---|
 | `nanox` | `thumbv6m-none-eabi` |
 | `nanosplus`, `stax`, `flex`, `apex_p` | `thumbv8m.main-none-eabi` |
 
-It requires `ledger_device_sdk` 1.47.0 or later, and opts in from the app's
-`Cargo.toml`:
+It requires `ledger_device_sdk` 1.47.0 or later. Since cargo-ledger 1.18.0
+this is the only mode: the custom target specs (`--target=<device>`) are no
+longer supported. The `builtin_target = true` opt-in of earlier versions is no
+longer needed and is ignored; `builtin_target = false` is ignored with a
+warning.
 
-```toml
-[package.metadata.ledger]
-builtin_target = true
-# Optional per-device rustflags (the triple is shared by several devices,
-# so [target.<device>] sections of .cargo/config.toml do not apply)
-nanox = { icon = "...", rustflags = ["-Copt-level=s"] }
-```
-
-`cargo ledger` then passes the settings of the custom spec and the
-`ledger_device` cfg as `build.rustflags` (`--config`), added to the app's own
-`[build] rustflags`:
+`cargo ledger` passes the device settings and the `ledger_device` cfg as
+`build.rustflags` (`--config`), added to the app's own `[build] rustflags`:
 
 ```
 -Crelocation-model=ropi-rwpi -Clinker=link_wrap.sh
 -Clink-arg=-T<device>_layout.ld -Clink-arg=-Tlink.ld
 -Clink-arg=--wrap=__stack_chk_fail -Clink-arg=--wrap=__stack_chk_init
 --cfg=ledger_device="<device>"
+```
+
+Per-device settings go in the app's `Cargo.toml`, as the triple is shared by
+several devices and `[target.<device>]` sections of `.cargo/config.toml` no
+longer apply:
+
+```toml
+[package.metadata.ledger.nanox]
+icon = "..."
+rustflags = ["-Copt-level=s"]          # added to the flags above
+runner = "speculos --model nanox"      # for cargo ledger test (see below)
 ```
 
 - On a built-in triple, `target_os` is `none`: select device code with
@@ -110,7 +116,7 @@ nanox = { icon = "...", rustflags = ["-Copt-level=s"] }
 - Each device builds in `target/builtin/<device>/`, as devices share triples;
   the ELF is copied to `target/<device>/release/`, where the `.hex`, `.apdu`
   and `.sha256` files are generated as usual.
-- `link_wrap.sh` is still needed: `cargo ledger setup` installs it.
+- `link_wrap.sh` is needed: `cargo ledger setup` installs it.
 
 #### Build outputs
 
@@ -131,10 +137,8 @@ cargo ledger check stax
 
 `cargo ledger clippy <device>` and `cargo ledger check <device>` run
 `cargo clippy` and `cargo check` with the same target and flags as
-`cargo ledger build <device>`: the custom target spec of the device
-(`--target=<device>`), or its built-in triple with the settings above when the
-app opts in with `builtin_target`. Opted-in apps are then linted as they are
-built, with no `[target.<device>]` section passing the `ledger_device` cfg.
+`cargo ledger build <device>`: the built-in triple of the device with the
+settings above, so apps are linted as they are built.
 
 Arguments after `--` go to cargo; a second `--` passes options to clippy
 itself:
@@ -144,3 +148,16 @@ cargo ledger clippy nanosplus -- --features one -- -Dwarnings
 ```
 
 They do not use `--release` unless it is passed after `--`.
+
+### Testing
+
+```
+cargo ledger test stax -- --features unit_test --tests
+```
+
+`cargo ledger test <device>` runs `cargo test` with the same target and flags
+as `cargo ledger build <device>`, and Speculos as runner:
+`speculos --model <model> --display headless`, where the model is the device
+name (`nanosp` for `nanosplus`). An app sets another runner with `runner` in
+`[package.metadata.ledger.<device>]`. Arguments after `--` go to cargo test.
+

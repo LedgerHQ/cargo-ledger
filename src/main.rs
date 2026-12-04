@@ -11,14 +11,14 @@ use clap::{Parser, Subcommand, ValueEnum};
 mod error;
 use crate::error::LedgerError;
 
-use setup::{TargetSource, install_targets};
+use setup::{TargetSource, install_link_script};
 use utils::*;
 
 mod setup;
 mod target;
 mod utils;
 
-use target::BuildTarget;
+use target::{BuildTarget, custom_target_warning};
 
 #[derive(Parser, Debug)]
 #[command(name = "cargo")]
@@ -69,8 +69,8 @@ impl AsRef<str> for Device {
 #[derive(Subcommand, Debug)]
 enum MainCommand {
     #[clap(
-        about = "install custom target files",
-        long_about = "Install the custom target specs and link_wrap.sh into the active toolchain's sysroot.\n\nBy default they are taken from the latest release of the ledger_secure_sdk_sys crate on crates.io (checksum-verified). Use --sys-version to pin a release, or --tag to take them from a git ref of the Rust SDK repository instead."
+        about = "install the link_wrap.sh linker script",
+        long_about = "Install link_wrap.sh, the linker wrapper used by `cargo ledger build`, into the active toolchain's sysroot.\n\nBy default it is taken from the latest release of the ledger_secure_sdk_sys crate on crates.io (checksum-verified). Use --sys-version to pin a release, or --tag to take it from a git ref of the Rust SDK repository instead.\n\nCustom target specs are no longer installed: apps are built with the built-in Rust triples."
     )]
     Setup {
         #[clap(short, long, conflicts_with = "sys_version")]
@@ -95,7 +95,7 @@ enum MainCommand {
     },
     #[clap(
         about = "run cargo clippy for a given device",
-        long_about = "Run cargo clippy with the same target and flags as `cargo ledger build`: the custom target spec of the device, or its built-in triple when the app opts in with `builtin_target`.\n\nArguments after `--` go to cargo clippy, e.g. `cargo ledger clippy nanox -- --features foo -- -Dwarnings`."
+        long_about = "Run cargo clippy with the same target and flags as `cargo ledger build`: the built-in triple of the device and its settings.\n\nArguments after `--` go to cargo clippy, e.g. `cargo ledger clippy nanox -- --features foo -- -Dwarnings`."
     )]
     Clippy {
         #[clap(value_enum)]
@@ -106,11 +106,22 @@ enum MainCommand {
     },
     #[clap(
         about = "run cargo check for a given device",
-        long_about = "Run cargo check with the same target and flags as `cargo ledger build`: the custom target spec of the device, or its built-in triple when the app opts in with `builtin_target`.\n\nArguments after `--` go to cargo check."
+        long_about = "Run cargo check with the same target and flags as `cargo ledger build`: the built-in triple of the device and its settings.\n\nArguments after `--` go to cargo check."
     )]
     Check {
         #[clap(value_enum)]
         #[clap(help = "device to check for")]
+        device: Device,
+        #[clap(last = true)]
+        remaining_args: Vec<String>,
+    },
+    #[clap(
+        about = "run cargo test for a given device",
+        long_about = "Run cargo test with the same target and flags as `cargo ledger build`, and Speculos for the device as runner (`speculos --model <model> --display headless`). An app can set another runner with `runner` in [package.metadata.ledger.<device>].\n\nArguments after `--` go to cargo test, e.g. `cargo ledger test stax -- --features unit_test --tests`."
+    )]
+    Test {
+        #[clap(value_enum)]
+        #[clap(help = "device to test on")]
         device: Device,
         #[clap(last = true)]
         remaining_args: Vec<String>,
@@ -138,7 +149,7 @@ fn entrypoint() -> Result<(), LedgerError> {
                 Some(git_ref) => TargetSource::GitRef(git_ref),
                 None => TargetSource::CratesIo(sys_version),
             };
-            install_targets(source)?;
+            install_link_script(source)?;
         }
         MainCommand::Build {
             device: d,
@@ -155,6 +166,10 @@ fn entrypoint() -> Result<(), LedgerError> {
             device,
             remaining_args,
         } => run_cargo("check", device, remaining_args)?,
+        MainCommand::Test {
+            device,
+            remaining_args,
+        } => run_cargo("test", device, remaining_args)?,
     }
     Ok(())
 }
@@ -186,6 +201,9 @@ fn app_build_target(
         .parent()
         .ok_or(LedgerError::MissingField("package parent path"))?
         .to_path_buf();
+    if let Some(warning) = custom_target_warning(&this_pkg.metadata) {
+        eprintln!("Warning: {warning}");
+    }
     let build_target =
         BuildTarget::new(device, &this_pkg.metadata, &res.target_directory);
     Ok((build_target, package_path))
@@ -220,13 +238,17 @@ fn app_package_index(
     packages.len().checked_sub(1)
 }
 
-/// `cargo <subcommand>` arguments selecting the target of `build_target`.
+/// `cargo <subcommand>` arguments selecting the target of `build_target`,
+/// and its runner for `cargo test`.
 fn cargo_args(subcommand: &str, build_target: &BuildTarget) -> Vec<String> {
     let mut args = vec![
         subcommand.to_string(),
         format!("--target={}", build_target.target),
     ];
     args.extend(build_target.cargo_args.iter().cloned());
+    if subcommand == "test" {
+        args.extend(build_target.runner_args());
+    }
     args
 }
 
@@ -306,18 +328,14 @@ fn build_app(
         // Put the ELF where the rest of the tooling (Ragger, Speculos
         // commands, CI) expects it, so that the outputs derived from it
         // land there too.
-        match &build_target.release_dir {
-            Some(dir) => {
-                let file_name = elf_path
-                    .file_name()
-                    .ok_or(LedgerError::MissingField("ELF file name"))?;
-                std::fs::create_dir_all(dir)?;
-                let dest = dir.join(file_name);
-                std::fs::copy(&elf_path, &dest)?;
-                dest
-            }
-            None => elf_path,
-        }
+        let dir = &build_target.release_dir;
+        let file_name = elf_path
+            .file_name()
+            .ok_or(LedgerError::MissingField("ELF file name"))?;
+        std::fs::create_dir_all(dir)?;
+        let dest = dir.join(file_name);
+        std::fs::copy(&elf_path, &dest)?;
+        dest
     };
 
     // Retrieve hex path and export binary
@@ -547,20 +565,10 @@ mod cli_tests {
     }
 
     #[test]
-    fn cargo_args_custom_target() {
-        let t = BuildTarget::new(
-            Device::Stax,
-            &serde_json::json!({ "ledger": {} }),
-            Utf8Path::new("/app/target"),
-        );
-        assert_eq!(cargo_args("clippy", &t), ["clippy", "--target=stax"]);
-    }
-
-    #[test]
     fn cargo_args_builtin_target() {
         let t = BuildTarget::new(
             Device::Nanox,
-            &serde_json::json!({ "ledger": { "builtin_target": true } }),
+            &serde_json::json!({ "ledger": {} }),
             Utf8Path::new("/app/target"),
         );
         let args = cargo_args("check", &t);
@@ -574,5 +582,32 @@ mod cli_tests {
         );
         assert_eq!(args[3], "--config");
         assert!(args[4].contains("--cfg=ledger_device=\\\"nanox\\\""));
+        assert_eq!(args.len(), 5);
+    }
+
+    #[test]
+    fn test_sets_the_runner() {
+        match parse(&["test", "stax", "--", "--features", "unit_test"]) {
+            MainCommand::Test {
+                device,
+                remaining_args,
+            } => {
+                assert_eq!(device, Device::Stax);
+                assert_eq!(remaining_args, ["--features", "unit_test"]);
+            }
+            c => panic!("unexpected command {c:?}"),
+        }
+        let t = BuildTarget::new(
+            Device::Stax,
+            &serde_json::Value::Null,
+            Utf8Path::new("/app/target"),
+        );
+        let args = cargo_args("test", &t);
+        assert_eq!(args[..2], ["test", "--target=thumbv8m.main-none-eabi"]);
+        assert_eq!(args[5], "--config");
+        assert_eq!(
+            args[6],
+            r#"target.thumbv8m.main-none-eabi.runner = "speculos --model stax --display headless""#
+        );
     }
 }
