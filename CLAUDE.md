@@ -17,14 +17,16 @@ cargo test --all --all-features   # run tests (CI gate)
 
 Run a single test: `cargo test <test_name>`.
 
-Note: the integration tests in `src/main.rs` are currently commented out and reference a `retrieve_metadata` function that no longer exists (see "Metadata source" below). CI runs `cargo test` but there are effectively no active tests at present.
+Unit tests live next to the code (`cli_tests` in `main.rs`, and in `target.rs` and `setup.rs`). The older integration tests at the end of `main.rs` are commented out: they reference a `retrieve_metadata` function that no longer exists (see "Metadata source" below).
 
 ### Using the plugin (end-user commands)
 
 ```sh
-cargo ledger setup                # install custom target.json files + link_wrap.sh into the rustc sysroot
+cargo ledger setup                # install link_wrap.sh into the rustc sysroot
 cargo ledger build <device>       # build an app for a device
 cargo ledger build <device> -l    # build and load onto a connected device (--load)
+cargo ledger clippy|check <device> # cargo clippy/check with the build's target and flags
+cargo ledger test <device>        # cargo test with the build's target and flags, Speculos as runner
 ```
 
 Devices: `nanox`, `nanosplus`, `stax`, `flex`, `apex_p`.
@@ -39,14 +41,15 @@ A `--artifact-dir=<dir>` argument in the forwarded args triggers copying of the 
 
 The whole tool is a thin orchestrator around external command-line programs. There is no library crate; everything is a binary in `src/`.
 
-- **`main.rs`** — clap CLI definition (`Cli` → `MainCommand::{Setup, Build}`) and the `build_app` pipeline.
+- **`main.rs`** — clap CLI definition (`Cli` → `MainCommand::{Setup, Build, Clippy, Check, Test}`) and the `build_app` pipeline.
+- **`target.rs`** — `BuildTarget`: the built-in triple of the device (`thumbv6m-none-eabi` for Nano X, `thumbv8m.main-none-eabi` otherwise), the device flags passed as `--config build.rustflags`, the per-device `target/builtin/<device>` target dir, and the Speculos runner. Custom target specs are no longer supported (since 1.18.0). Gotcha: cargo ignores `--config 'target."<triple>".runner=…'` with a quoted triple; the triple must be bare.
 - **`utils.rs`** — ELF inspection and the external-tool wrappers.
-- **`setup.rs`** — `cargo ledger setup`: fetches per-device `target.json` files and the `link_wrap.sh` linker script from the `ledger-device-rust-sdk` repo via `curl`, into the `rustc --print sysroot` location.
+- **`setup.rs`** — `cargo ledger setup`: fetches the `link_wrap.sh` linker script (from the `ledger_secure_sdk_sys` crate on crates.io, checksum-verified, or a git ref of the SDK repo) into the rustc sysroot, next to `rust-lld`.
 - **`error.rs`** — `LedgerError` enum used everywhere. `CommandFailure { cmd, status, stderr }` is the standard way external-process failures are surfaced.
 
 ### The `build_app` pipeline (main.rs)
 
-1. Spawn `cargo build --release --target=<device> --message-format=json-diagnostic-rendered-ansi`, parse the JSON message stream with `cargo_metadata::Message`, and capture the produced executable path (the ELF).
+1. Spawn `cargo build --release --target=<triple> <BuildTarget flags> --message-format=json-diagnostic-rendered-ansi`, parse the JSON message stream with `cargo_metadata::Message`, and capture the produced executable path (the ELF).
 2. Resolve the package directory via `cargo_metadata::MetadataCommand`.
 3. `export_binary` — run `arm-none-eabi-objcopy -O ihex` to produce the `.hex`, and `arm-none-eabi-size` for size info.
 4. `retrieve_infos` — parse the ELF to extract app metadata (see below).
@@ -67,4 +70,4 @@ The tool shells out to: `cargo`, `rustc`, `arm-none-eabi-objcopy`, `arm-none-eab
 
 - Edition 2024, `max_width = 80`.
 - PRs must be rebased on the target branch and contain no merge commits (enforced by a CI workflow); keep history linear.
-- The CLI version string is hard-coded in the `#[clap(version = ...)]` attribute in `main.rs` and must be kept in sync with `Cargo.toml`'s `version`.
+- The CLI version string comes from `Cargo.toml` (`env!("CARGO_PKG_VERSION")`).

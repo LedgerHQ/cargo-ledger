@@ -5,13 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Custom targets installed by `cargo ledger setup`.
-const TARGETS: [&str; 5] = ["nanox", "nanosplus", "stax", "flex", "apex_p"];
-
-/// Linker wrapper referenced by the target specs (`"linker": "link_wrap.sh"`).
+/// Linker wrapper passed by `cargo ledger build` (`-Clinker=link_wrap.sh`).
 const LINK_SCRIPT: &str = "link_wrap.sh";
 
-/// Crate shipping the target specs and the linker wrapper.
+/// Crate shipping the linker wrapper.
 const SYS_CRATE: &str = "ledger_secure_sdk_sys";
 
 /// Sparse index entry of `ledger_secure_sdk_sys`
@@ -19,7 +16,7 @@ const SYS_CRATE: &str = "ledger_secure_sdk_sys";
 const SYS_CRATE_INDEX_URL: &str =
     "https://index.crates.io/le/dg/ledger_secure_sdk_sys";
 
-/// Where the target specs and the linker wrapper are taken from.
+/// Where the linker wrapper is taken from.
 pub enum TargetSource {
     /// A git tag or branch of the Rust SDK repository (legacy behaviour).
     GitRef(String),
@@ -28,22 +25,24 @@ pub enum TargetSource {
     CratesIo(Option<String>),
 }
 
-pub fn install_targets(source: TargetSource) -> Result<(), LedgerError> {
-    println!("[ ] Install custom targets...");
+/// Installs `link_wrap.sh` into the sysroot of the active toolchain.
+///
+/// Custom target specs are no longer installed: apps are built with the
+/// built-in Rust triples. Specs installed by earlier versions are left in
+/// place, unused.
+pub fn install_link_script(source: TargetSource) -> Result<(), LedgerError> {
+    println!("[ ] Install custom link script...");
     let sysroot = rustc_sysroot()?;
-    let rustlib = Path::new(&sysroot).join("lib").join("rustlib");
     // link_wrap.sh must sit next to rust-lld.
     let link_script_path = rust_lld_dir(&sysroot)?.join(LINK_SCRIPT);
 
     match source {
         TargetSource::GitRef(git_ref) => {
-            install_from_git_ref(&git_ref, &rustlib, &link_script_path)?
+            install_from_git_ref(&git_ref, &link_script_path)?
         }
-        TargetSource::CratesIo(version) => install_from_crates_io(
-            version.as_deref(),
-            &rustlib,
-            &link_script_path,
-        )?,
+        TargetSource::CratesIo(version) => {
+            install_from_crates_io(version.as_deref(), &link_script_path)?
+        }
     }
 
     println!("* Custom link script is {}", link_script_path.display());
@@ -52,39 +51,23 @@ pub fn install_targets(source: TargetSource) -> Result<(), LedgerError> {
 
 fn install_from_git_ref(
     git_ref: &str,
-    rustlib: &Path,
     link_script_path: &Path,
 ) -> Result<(), LedgerError> {
     let base_url = format!(
         "https://raw.githubusercontent.com/LedgerHQ/ledger-device-rust-sdk/{git_ref}/ledger_secure_sdk_sys"
     );
     println!("* Source: git ref {git_ref}");
-    for target in TARGETS {
-        let dest = rustlib.join(target).join("target.json");
-        print_adding(target, &dest);
-        curl(
-            &format!("{base_url}/devices/{target}/{target}.json"),
-            &dest,
-            true,
-        )?;
-    }
-    println!("[ ] Install custom link script...");
-    curl(
-        &format!("{base_url}/{LINK_SCRIPT}"),
-        link_script_path,
-        false,
-    )
+    curl(&format!("{base_url}/{LINK_SCRIPT}"), link_script_path)
 }
 
 fn install_from_crates_io(
     version: Option<&str>,
-    rustlib: &Path,
     link_script_path: &Path,
 ) -> Result<(), LedgerError> {
     let work_dir = TempDir::new()?;
 
     let index_path = work_dir.path().join("index");
-    curl(SYS_CRATE_INDEX_URL, &index_path, false)?;
+    curl(SYS_CRATE_INDEX_URL, &index_path)?;
     let index = fs::read_to_string(&index_path)?;
     let release = select_release(&index, version)?;
     println!("* Source: {SYS_CRATE} {} (crates.io)", release.version);
@@ -96,22 +79,16 @@ fn install_from_crates_io(
             "https://static.crates.io/crates/{SYS_CRATE}/{crate_name}.crate"
         ),
         &crate_path,
-        false,
     )?;
     verify_sha256(&crate_path, &release.cksum)?;
 
-    // Extract only the files we need, by exact path, from the verified archive.
-    let mut members: Vec<String> = TARGETS
-        .iter()
-        .map(|t| format!("{crate_name}/devices/{t}/{t}.json"))
-        .collect();
-    members.push(format!("{crate_name}/{LINK_SCRIPT}"));
+    // Extract only the file we need, by exact path, from the verified archive.
     let tar_out = Command::new("tar")
         .arg("-xzf")
         .arg(&crate_path)
         .arg("-C")
         .arg(work_dir.path())
-        .args(&members)
+        .arg(format!("{crate_name}/{LINK_SCRIPT}"))
         .output()?;
     if !tar_out.status.success() {
         return Err(LedgerError::CommandFailure {
@@ -122,19 +99,6 @@ fn install_from_crates_io(
     }
 
     let extracted = work_dir.path().join(&crate_name);
-    for target in TARGETS {
-        let dest = rustlib.join(target).join("target.json");
-        print_adding(target, &dest);
-        fs::create_dir_all(rustlib.join(target))?;
-        fs::copy(
-            extracted
-                .join("devices")
-                .join(target)
-                .join(format!("{target}.json")),
-            &dest,
-        )?;
-    }
-    println!("[ ] Install custom link script...");
     fs::copy(extracted.join(LINK_SCRIPT), link_script_path)?;
     Ok(())
 }
@@ -257,7 +221,7 @@ fn rust_lld_dir(sysroot: &str) -> Result<PathBuf, LedgerError> {
         ))
 }
 
-fn curl(url: &str, dest: &Path, create_dirs: bool) -> Result<(), LedgerError> {
+fn curl(url: &str, dest: &Path) -> Result<(), LedgerError> {
     let mut cmd = Command::new("curl");
     cmd.args([
         "--fail",
@@ -273,9 +237,6 @@ fn curl(url: &str, dest: &Path, create_dirs: bool) -> Result<(), LedgerError> {
     .arg(url)
     .arg("-o")
     .arg(dest);
-    if create_dirs {
-        cmd.arg("--create-dirs");
-    }
     let out = cmd.output()?;
     if !out.status.success() {
         return Err(LedgerError::CommandFailure {
@@ -297,13 +258,6 @@ fn make_executable(path: &Path) -> Result<(), LedgerError> {
         });
     }
     Ok(())
-}
-
-fn print_adding(target: &str, dest: &Path) {
-    println!(
-        "* Adding \x1b[1;32m{target}\x1b[0m in \x1b[1;33m{}\x1b[0m",
-        dest.display()
-    );
 }
 
 /// Scratch directory removed on drop, including on error paths.
