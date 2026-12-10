@@ -20,9 +20,11 @@ impl Device {
     pub fn builtin_triple(self) -> &'static str {
         match self {
             Device::Nanox => "thumbv6m-none-eabi",
-            Device::Nanosplus | Device::Stax | Device::Flex | Device::ApexP => {
-                "thumbv8m.main-none-eabi"
-            }
+            Device::Nanosplus
+            | Device::Stax
+            | Device::Flex
+            | Device::ApexP
+            | Device::Apollo => "thumbv8m.main-none-eabi",
         }
     }
 
@@ -34,6 +36,7 @@ impl Device {
             Device::Stax => "stax",
             Device::Flex => "flex",
             Device::ApexP => "apex_p",
+            Device::Apollo => "apollo",
         }
     }
 }
@@ -196,6 +199,17 @@ mod tests {
         assert_eq!(t.target, "thumbv8m.main-none-eabi");
         assert_eq!(t.cargo_args[0], "--target-dir=/app/target/builtin/apex_p");
         assert!(t.cargo_args[2].contains("-Tapex_p_layout.ld"));
+    }
+
+    #[test]
+    fn apollo() {
+        let t = build(Device::Apollo, Value::Null);
+        assert_eq!(t.target, "thumbv8m.main-none-eabi");
+        assert_eq!(t.cargo_args[0], "--target-dir=/app/target/builtin/apollo");
+        assert!(t.cargo_args[2].contains("-Tapollo_layout.ld"));
+        assert!(t.cargo_args[2].contains(r#"--cfg=ledger_device=\"apollo\""#));
+        assert_eq!(t.release_dir, "/app/target/apollo/release");
+        assert_eq!(t.runner, "speculos --model apollo --display headless");
     }
 
     #[test]
