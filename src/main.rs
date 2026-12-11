@@ -46,6 +46,7 @@ enum Device {
     Flex,
     #[clap(name = "apex_p")]
     ApexP,
+    Apollo,
 }
 
 impl Display for Device {
@@ -62,6 +63,7 @@ impl AsRef<str> for Device {
             Device::Stax => "stax",
             Device::Flex => "flex",
             Device::ApexP => "apex_p",
+            Device::Apollo => "apollo",
         }
     }
 }
@@ -558,6 +560,18 @@ mod cli_tests {
                 remaining_args,
             } => {
                 assert_eq!(device, Device::ApexP);
+                assert!(remaining_args.is_empty());
+            }
+            c => panic!("unexpected command {c:?}"),
+        }
+        match parse(&["build", "apollo"]) {
+            MainCommand::Build {
+                device,
+                load,
+                remaining_args,
+            } => {
+                assert_eq!(device, Device::Apollo);
+                assert!(!load);
                 assert!(remaining_args.is_empty());
             }
             c => panic!("unexpected command {c:?}"),

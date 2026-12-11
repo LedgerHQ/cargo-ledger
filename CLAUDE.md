@@ -29,7 +29,7 @@ cargo ledger clippy|check <device> # cargo clippy/check with the build's target 
 cargo ledger test <device>        # cargo test with the build's target and flags, Speculos as runner
 ```
 
-Devices: `nanox`, `nanosplus`, `stax`, `flex`, `apex_p`.
+Devices: `nanox`, `nanosplus`, `stax`, `flex`, `apex_p`, `apollo`.
 
 Arguments after `--` are forwarded to the underlying `cargo build`, e.g.:
 ```sh
@@ -53,14 +53,13 @@ The whole tool is a thin orchestrator around external command-line programs. The
 2. Resolve the package directory via `cargo_metadata::MetadataCommand`.
 3. `export_binary` — run `arm-none-eabi-objcopy -O ihex` to produce the `.hex`, and `arm-none-eabi-size` for size info.
 4. `retrieve_infos` — parse the ELF to extract app metadata (see below).
-5. Adjust `app_flags`: for every device **except** `nanosplus`, OR in `0x200` to enable BLE.
-6. `dump_with_ledgerblue` — run `python3 -m ledgerblue.loadApp --offline <app>.apdu` to produce the `.apdu`. Its stdout is also scanned for the `Application full hash :` line, whose hex value is written to a sibling `.sha256` file.
-7. If `--load`, `install_with_ledgerblue` runs `python3 -m ledgerblue.runScript` to push the APDUs to the device.
-8. If `--artifact-dir=` was passed, copy `.hex` / `.apdu` / `.sha256` there.
+5. `dump_with_ledgerblue` — run `python3 -m ledgerblue.loadApp --offline <app>.apdu` to produce the `.apdu`. Its stdout is also scanned for the `Application full hash :` line, whose hex value is written to a sibling `.sha256` file.
+6. If `--load`, `install_with_ledgerblue` runs `python3 -m ledgerblue.runScript` to push the APDUs to the device.
+7. If `--artifact-dir=` was passed, copy `.hex` / `.apdu` / `.sha256` there.
 
 ### Metadata source (important)
 
-App metadata (`app_name`, `app_version`, `api_level`, `app_flags`, `target_id`, plus `data_size` / `install_params_size` computed from symbols) is read **from the compiled ELF's sections and symbols** in `retrieve_infos`, not from `[package.metadata.ledger]` in `Cargo.toml`. The SDK emits `ledger.<field>` sections (or legacy `.ledger.<field>` for Rust SDK ≤ 1.0.0). The `[package.metadata.ledger]` blocks in `tests/*/Cargo.toml` are fixtures for the old, now-removed Cargo-metadata-based approach.
+App metadata (`app_name`, `app_version`, `api_level`, `app_flags`, `target_id`, plus `data_size` / `install_params_size` computed from symbols) is read **from the compiled ELF's sections and symbols** in `retrieve_infos`, not from `[package.metadata.ledger]` in `Cargo.toml`. The SDK emits `ledger.<field>` sections (or legacy `.ledger.<field>` for Rust SDK ≤ 1.0.0). `app_flags` is used as is: the SDK's build script already ORs in `0x200` (BOLOS settings) on the devices with Bluetooth or NFC, so a new device needs no flag logic here. The `[package.metadata.ledger]` blocks in `tests/*/Cargo.toml` are fixtures for the old, now-removed Cargo-metadata-based approach.
 
 ## External dependencies (must be on PATH)
 

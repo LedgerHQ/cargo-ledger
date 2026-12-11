@@ -3,7 +3,7 @@
 
 Builds a Ledger device embedded app and uses [ledgerblue](https://github.com/LedgerHQ/blue-loader-python) to generate the APDU file used to install the application directly on a device.
 
-Apps for Nano X, Nano S Plus, Stax, Flex and Apex P (Gen5) are built with the built-in Rust triple of the device's CPU, plus the device settings passed as compiler flags (see [Targets](#targets)). The `link_wrap.sh` linker wrapper they need is installed with `cargo ledger setup`.
+Apps for Nano X, Nano S Plus, Stax, Flex, Apex P (Gen5) and Apollo are built with the built-in Rust triple of the device's CPU, plus the device settings passed as compiler flags (see [Targets](#targets)). The `link_wrap.sh` linker wrapper they need is installed with `cargo ledger setup`.
 
 ## Installation
 
@@ -60,6 +60,7 @@ cargo ledger build nanosplus
 cargo ledger build stax
 cargo ledger build flex
 cargo ledger build apex_p
+cargo ledger build apollo
 ```
 
 Loading on device can optionally be performed by appending `--load` or `-l` to the command.
@@ -79,7 +80,7 @@ Apps are built with the built-in Rust triple of the device's CPU:
 | Device | Triple |
 |---|---|
 | `nanox` | `thumbv6m-none-eabi` |
-| `nanosplus`, `stax`, `flex`, `apex_p` | `thumbv8m.main-none-eabi` |
+| `nanosplus`, `stax`, `flex`, `apex_p`, `apollo` | `thumbv8m.main-none-eabi` |
 
 It requires `ledger_device_sdk` 1.47.0 or later. Since cargo-ledger 1.18.0
 this is the only mode: the custom target specs (`--target=<device>`) are no
@@ -160,4 +161,7 @@ as `cargo ledger build <device>`, and Speculos as runner:
 `speculos --model <model> --display headless`, where the model is the device
 name (`nanosp` for `nanosplus`). An app sets another runner with `runner` in
 `[package.metadata.ledger.<device>]`. Arguments after `--` go to cargo test.
+
+Speculos does not emulate Apollo yet: `cargo ledger test apollo` fails until
+it does, unless the app sets another runner.
 
